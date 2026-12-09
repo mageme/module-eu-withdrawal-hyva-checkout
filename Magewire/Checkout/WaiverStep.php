@@ -10,18 +10,19 @@ namespace Hyva\MageMeEUWithdrawalCheckout\Magewire\Checkout;
 use Hyva\Checkout\Model\Magewire\Component\EvaluationInterface;
 use Hyva\Checkout\Model\Magewire\Component\EvaluationResultFactory;
 use Hyva\Checkout\Model\Magewire\Component\EvaluationResultInterface;
+use Hyva\MageMeEUWithdrawalCheckout\Model\Waiver\RevokeOwed;
 use MageMe\EUWithdrawal\Block\Checkout\WaiverStep as WaiverStepBlock;
 use MageMe\EUWithdrawal\Model\ModuleConfig;
+use MageMe\EUWithdrawal\Model\Security\ClientIp;
+use MageMe\EUWithdrawal\Model\Waiver\WaiverConsentCheck;
 use MageMe\EUWithdrawal\Model\Waiver\WaiverEventReader;
 use MageMe\EUWithdrawal\Model\Waiver\WaiverEventWriter;
-use MageMe\EUWithdrawal\Model\Waiver\WaiverTextHasher;
-use MageMe\EUWithdrawal\Model\Waiver\WaiverTextResolver;
 use MageMe\EUWithdrawal\Service\DigitalContentDetector;
 use Magento\Checkout\Model\Session as CheckoutSession;
 use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\App\Request\Http as HttpRequest;
+use Magento\Framework\View\Element\AbstractBlock;
 use Magento\Store\Model\ScopeInterface;
-use Magento\Store\Model\StoreManagerInterface;
 use Magewirephp\Magewire\Component;
 use Magewirephp\Magewire\Features\SupportMagewireBackwardsCompatibility\HandleBackwardsCompatibility;
 use Psr\Log\LoggerInterface;
@@ -38,7 +39,7 @@ use Psr\Log\LoggerInterface;
  * affirmation into the permanent consent record bound to the committed billing
  * jurisdiction.
  *
- * NOTE: Service deps use prefixed property names (`euDetector`, `euResolver`,
+ * NOTE: Service deps use prefixed property names (`euDetector`, `euConsentCheck`,
  * etc.) to avoid colliding with Magewire `Component` base-class properties
  * (`$request`, `$response`, `$resolver`, `$loader`, `$redirect`, etc.).
  * Magewire's hydrators iterate every public property; we use protected to
@@ -81,51 +82,51 @@ class WaiverStep extends Component implements EvaluationInterface
 
     protected CheckoutSession $euCheckoutSession;
     protected DigitalContentDetector $euDetector;
-    protected WaiverTextResolver $euResolver;
-    protected WaiverTextHasher $euHasher;
-    protected StoreManagerInterface $euStoreManager;
+    protected WaiverConsentCheck $euConsentCheck;
     protected LoggerInterface $euLogger;
     protected WaiverEventWriter $euWriter;
     protected HttpRequest $euRequest;
     protected ModuleConfig $euModuleConfig;
     protected ScopeConfigInterface $euScopeConfig;
+    protected ClientIp $euClientIp;
+    protected RevokeOwed $euRevokeOwed;
 
     /**
      * Constructor.
      *
      * @param CheckoutSession $checkoutSession
      * @param DigitalContentDetector $detector
-     * @param WaiverTextResolver $resolver
-     * @param WaiverTextHasher $hasher
-     * @param StoreManagerInterface $storeManager
+     * @param WaiverConsentCheck $consentCheck
      * @param LoggerInterface $logger
      * @param WaiverEventWriter $writer
      * @param HttpRequest $request
      * @param ModuleConfig $moduleConfig
      * @param ScopeConfigInterface $scopeConfig
+     * @param ClientIp $clientIp
+     * @param RevokeOwed $revokeOwed
      */
     public function __construct(
         CheckoutSession $checkoutSession,
         DigitalContentDetector $detector,
-        WaiverTextResolver $resolver,
-        WaiverTextHasher $hasher,
-        StoreManagerInterface $storeManager,
+        WaiverConsentCheck $consentCheck,
         LoggerInterface $logger,
         WaiverEventWriter $writer,
         HttpRequest $request,
         ModuleConfig $moduleConfig,
-        ScopeConfigInterface $scopeConfig
+        ScopeConfigInterface $scopeConfig,
+        ClientIp $clientIp,
+        RevokeOwed $revokeOwed
     ) {
         $this->euCheckoutSession = $checkoutSession;
         $this->euDetector = $detector;
-        $this->euResolver = $resolver;
-        $this->euHasher = $hasher;
-        $this->euStoreManager = $storeManager;
+        $this->euConsentCheck = $consentCheck;
         $this->euLogger = $logger;
         $this->euWriter = $writer;
         $this->euRequest = $request;
         $this->euModuleConfig = $moduleConfig;
         $this->euScopeConfig = $scopeConfig;
+        $this->euClientIp = $clientIp;
+        $this->euRevokeOwed = $revokeOwed;
     }
 
     /**
@@ -178,6 +179,7 @@ class WaiverStep extends Component implements EvaluationInterface
         if (!$this->isWaiverEnabled()) {
             return $resultFactory->createSuccess([], 'eu-withdrawal-waiver:consent:success');
         }
+        $this->retryOwedRevoke();
         if ($this->loadError) {
             return $resultFactory->createErrorMessageEvent()
                 ->withCustomEvent('eu-withdrawal-waiver:consent:error')
@@ -224,25 +226,35 @@ class WaiverStep extends Component implements EvaluationInterface
 
     /**
      * Magewire hook: the express consent box changed. Magewire 1 assigns the
-     * returned value to the property.
+     * returned value to the property. Unticking it revokes the waiver.
      *
      * @param mixed $value
      * @return bool
      */
     public function updatedConsentExpress($value): bool
     {
+        if (!(bool) $value) {
+            $this->recordRevoke();
+        } else {
+            $this->retryOwedRevoke();
+        }
         return !$this->contextReplaced && $this->syncDisplayedContext() && (bool) $value;
     }
 
     /**
      * Magewire hook: the loss acknowledgment box changed. Magewire 1 assigns
-     * the returned value to the property.
+     * the returned value to the property. Unticking it revokes the waiver.
      *
      * @param mixed $value
      * @return bool
      */
     public function updatedLossAck($value): bool
     {
+        if (!(bool) $value) {
+            $this->recordRevoke();
+        } else {
+            $this->retryOwedRevoke();
+        }
         return !$this->contextReplaced && $this->syncDisplayedContext() && (bool) $value;
     }
 
@@ -253,12 +265,14 @@ class WaiverStep extends Component implements EvaluationInterface
      */
     public function syncContext(): void
     {
+        $this->retryOwedRevoke();
         $this->syncDisplayedContext();
     }
 
     /**
      * When the cart or the legal text no longer matches what the customer is
-     * looking at, show the current items and text with both boxes cleared.
+     * looking at, show the current items and text with both boxes cleared;
+     * the waiver given before no longer counts.
      *
      * @return bool False when the displayed context was replaced
      */
@@ -276,6 +290,9 @@ class WaiverStep extends Component implements EvaluationInterface
         }
         $this->loadError = false;
         if ($this->matchesDisplayedItems($context['items'])) {
+            $this->items = $context['items'];
+            $this->locale = $context['locale'];
+            $this->jurisdiction = $context['jurisdiction'];
             return true;
         }
         $this->consentExpress = false;
@@ -284,6 +301,7 @@ class WaiverStep extends Component implements EvaluationInterface
         $this->locale = $context['locale'];
         $this->jurisdiction = $context['jurisdiction'];
         $this->contextReplaced = true;
+        $this->recordRevoke($context['items']);
         return false;
     }
 
@@ -299,7 +317,7 @@ class WaiverStep extends Component implements EvaluationInterface
     }
 
     /**
-     * Item identity and the hash of the consent text, locale and jurisdiction.
+     * Item identity and the words of both texts in their locale: the same words under another country are the same.
      *
      * @param array<int, array<string, mixed>> $items
      * @return array<int, array<int, mixed>>
@@ -308,9 +326,9 @@ class WaiverStep extends Component implements EvaluationInterface
     {
         return array_map(static fn ($item): array => [
             (int) ($item['quote_item_id'] ?? 0),
-            (string) ($item['waiver_text_hash'] ?? ''),
+            (string) ($item['consent_text'] ?? ''),
+            (string) ($item['acknowledgment_text'] ?? ''),
             (string) ($item['locale'] ?? ''),
-            (string) ($item['jurisdiction'] ?? ''),
         ], array_values($items));
     }
 
@@ -362,35 +380,125 @@ class WaiverStep extends Component implements EvaluationInterface
 
     /**
      * Persist the genuine UI consent affirmation (EVT_AFFIRM) for each digital
-     * item of the current quote, bound to the server-resolved text.
+     * item of the current quote, bound to the server-resolved text. An item
+     * holding a waiver to other words is revoked first, so its earlier records
+     * stay as they were.
      *
      * @param array<int, array<string, mixed>> $items
      * @return void
      */
     protected function recordAffirmation(array $items): void
     {
-        $ip = (string) $this->euRequest->getClientIp();
+        $ip = $this->euClientIp->get();
         $ua = (string) $this->euRequest->getServerValue('HTTP_USER_AGENT', '');
-        foreach ($items as $item) {
-            $this->euWriter->upsert([
-                'order_id' => 0,
-                'quote_item_id' => (int) $item['quote_item_id'],
-                'event_type' => WaiverEventReader::EVT_AFFIRM,
-                'consent_value' => 1,
-                'waiver_text_snapshot' => (string) ($item['consent_text'] ?? '')
-                    . "\n\n---\n\n" . (string) ($item['acknowledgment_text'] ?? ''),
-                'waiver_text_hash' => (string) ($item['waiver_text_hash'] ?? ''),
-                'locale' => (string) ($item['locale'] ?? ''),
-                'jurisdiction' => $item['jurisdiction'] ?? null,
-                'product_sku' => (string) ($item['sku'] ?? ''),
-                'ip' => $ip,
-                'user_agent' => $ua,
-            ]);
+        $this->euWriter->withCartLinesLock(array_column($items, 'quote_item_id'), function () use ($items, $ip, $ua) {
+            foreach ($items as $item) {
+                $event = $this->itemEvent($item, $ip, $ua);
+                $this->euWriter->revokeOtherWording($event);
+                $this->euWriter->upsert($event + [
+                    'event_type' => WaiverEventReader::EVT_AFFIRM,
+                    'consent_value' => 1,
+                ]);
+            }
+        });
+        $this->euRevokeOwed->clear();
+    }
+
+    /**
+     * The step shows a waiver box unticked: revoke the waiver of each digital item of the current quote.
+     *
+     * The base writer records the revoke only for an item that holds a consent.
+     *
+     * @param array<int, array<string, mixed>>|null $items the items shown; null builds them from the quote
+     * @return void
+     */
+    protected function recordRevoke(?array $items = null): void
+    {
+        try {
+            $ip = $this->euClientIp->get();
+            $ua = (string) $this->euRequest->getServerValue('HTTP_USER_AGENT', '');
+            $items ??= $this->revokedItems();
+            $revokeAll = function () use ($items, $ip, $ua): void {
+                foreach ($items as $item) {
+                    $this->euWriter->revoke($this->itemEvent($item, $ip, $ua));
+                }
+            };
+            $this->euWriter->withCartLinesLock(array_column($items, 'quote_item_id'), $revokeAll);
+            $this->euRevokeOwed->clear();
+        } catch (\Throwable $e) {
+            $this->euRevokeOwed->mark((int) $this->euCheckoutSession->getQuote()->getId());
+            $this->euLogger->error(
+                'Hyva Checkout WaiverStep could not record the revoked waiver: ' . $e->getMessage(),
+                ['exception' => $e],
+            );
         }
     }
 
     /**
-     * Hydrate context.
+     * Record again the revoke of this cart that could not be recorded before.
+     *
+     * @return void
+     */
+    protected function retryOwedRevoke(): void
+    {
+        if ($this->euRevokeOwed->isOwed((int) $this->euCheckoutSession->getQuote()->getId())) {
+            $this->recordRevoke();
+        }
+    }
+
+    /**
+     * The digital items of the current quote with their texts; without the texts when those cannot be built, as a
+     * revoke needs only the cart line.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    protected function revokedItems(): array
+    {
+        try {
+            return $this->buildContext()['items'];
+        } catch (\Throwable $e) {
+            $this->euLogger->warning(
+                'Hyva Checkout WaiverStep revokes the waiver without its texts: ' . $e->getMessage(),
+                ['exception' => $e],
+            );
+        }
+        $items = [];
+        $quote = $this->euCheckoutSession->getQuote();
+        foreach ($this->euDetector->filterDigitalItems($quote->getAllVisibleItems()) as $qi) {
+            $items[] = ['quote_item_id' => (int) $qi->getItemId(), 'sku' => (string) $qi->getSku()];
+        }
+        return $items;
+    }
+
+    /**
+     * Waiver event of a cart item for the text the customer is shown.
+     *
+     * @param array<string, mixed> $item
+     * @param string $ip
+     * @param string $ua
+     * @return array<string, mixed>
+     */
+    protected function itemEvent(array $item, string $ip, string $ua): array
+    {
+        return [
+            'order_id' => 0,
+            'quote_item_id' => (int) $item['quote_item_id'],
+            'waiver_text_snapshot' => isset($item['consent_text'])
+                ? (string) $item['consent_text'] . "\n\n---\n\n" . (string) ($item['acknowledgment_text'] ?? '')
+                : null,
+            'waiver_text_hash' => isset($item['waiver_text_hash']) ? (string) $item['waiver_text_hash'] : null,
+            'locale' => isset($item['locale']) ? (string) $item['locale'] : null,
+            'jurisdiction' => $item['jurisdiction'] ?? null,
+            'product_sku' => (string) ($item['sku'] ?? ''),
+            'ip' => $ip,
+            'user_agent' => $ua,
+        ];
+    }
+
+    /**
+     * Show the current items and texts with both boxes unticked. What the
+     * customer sees is what counts: a waiver given before is revoked, and the
+     * customer ticks both boxes again to continue.
      *
      * @return void
      */
@@ -400,15 +508,66 @@ class WaiverStep extends Component implements EvaluationInterface
         $this->consentExpress = false;
         $this->lossAck = false;
 
-        $context = $this->buildContext();
+        $revoked = !$this->isAlreadyOnPage();
+        if ($revoked) {
+            $this->recordRevoke();
+        } else {
+            $this->retryOwedRevoke();
+        }
+        try {
+            $context = $this->buildContext();
+        } catch (\Throwable $e) {
+            if (!$revoked) {
+                $this->recordRevoke();
+            }
+            throw $e;
+        }
         $this->items = $context['items'];
         $this->locale = $context['locale'];
         $this->jurisdiction = $context['jurisdiction'];
     }
 
     /**
-     * Digital items of the current quote with the consent texts and hash for
-     * the store locale and billing jurisdiction.
+     * True when this render happens inside a parent component that already shows the step.
+     *
+     * A failed Place Order renders the one-page checkout again, and the page keeps the step and its boxes as they are.
+     * Without the means to tell, the answer is false: the waiver is revoked and the customer ticks the boxes again.
+     *
+     * @return bool
+     */
+    protected function isAlreadyOnPage(): bool
+    {
+        try {
+            $block = method_exists($this, 'getParent') ? $this->getParent() : null;
+            if (!$block instanceof AbstractBlock) {
+                return false;
+            }
+            $name = (string) $block->getNameInLayout();
+            $layout = $block->getLayout();
+            $parentName = $layout->getParentName($name);
+            while ($parentName) {
+                $parent = $layout->getBlock($parentName);
+                $component = $parent instanceof AbstractBlock ? $parent->getData('magewire') : null;
+                if (is_object($component) && method_exists($component, 'childHasBeenRendered')
+                    && $component->childHasBeenRendered($name)) {
+                    return true;
+                }
+                $parentName = $layout->getParentName($parentName);
+            }
+        } catch (\Throwable $e) {
+            $this->euLogger->warning(
+                'Hyva Checkout WaiverStep cannot tell whether the page already shows the step: ' . $e->getMessage(),
+                ['exception' => $e],
+            );
+        }
+        return false;
+    }
+
+    /**
+     * Digital items of the current quote with the consent texts and hash the
+     * cart is shown: while every item holds an affirmation of one wording, that
+     * wording; otherwise those for the store locale and the billing country, or
+     * the store's default country while the billing country is not known.
      *
      * @return array{items: array<int, array<string, mixed>>, locale: string, jurisdiction: ?string}
      */
@@ -416,12 +575,7 @@ class WaiverStep extends Component implements EvaluationInterface
     {
         $quote = $this->euCheckoutSession->getQuote();
         $digital = $this->euDetector->filterDigitalItems($quote->getAllVisibleItems());
-        $locale = (string) $this->euStoreManager->getStore()->getConfig('general/locale/code');
-        $jurisdiction = strtoupper(substr((string) ($quote->getBillingAddress()?->getCountryId() ?? ''), 0, 2));
-        $jurisdictionKey = $jurisdiction !== '' ? $jurisdiction : '__eu_generic__';
-
-        $texts = $this->euResolver->resolve($locale, $jurisdictionKey);
-        $hash = $this->euHasher->hash($texts['consent'], $texts['acknowledgment'], $locale, $jurisdictionKey);
+        $texts = $this->euConsentCheck->textsForCart($quote);
 
         $items = [];
         foreach ($digital as $qi) {
@@ -432,15 +586,12 @@ class WaiverStep extends Component implements EvaluationInterface
                 'qty' => (float) $qi->getQty(),
                 'consent_text' => $texts['consent'],
                 'acknowledgment_text' => $texts['acknowledgment'],
-                'waiver_text_hash' => $hash,
-                'locale' => $locale,
-                // Persist the same jurisdiction key that fed the text + hash
-                // (the '__eu_generic__' fallback when no billing country), so the
-                // stored event matches the verifiable hash instead of being NULL.
-                'jurisdiction' => $jurisdictionKey,
+                'waiver_text_hash' => $texts['hash'],
+                'locale' => $texts['locale'],
+                'jurisdiction' => $texts['jurisdiction'],
             ];
         }
 
-        return ['items' => $items, 'locale' => $locale, 'jurisdiction' => $jurisdiction ?: null];
+        return ['items' => $items, 'locale' => $texts['locale'], 'jurisdiction' => $texts['jurisdiction']];
     }
 }

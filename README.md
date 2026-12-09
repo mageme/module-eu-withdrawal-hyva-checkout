@@ -10,7 +10,7 @@
 
 Hyva Checkout companion for [`mageme/module-eu-withdrawal`](https://github.com/mageme/module-eu-withdrawal). Re-implements the two checkout-side compliance touchpoints for Hyva Checkout's Magewire runtime. Install it when you run **Hyva theme with Hyva Checkout**.
 
-**[Documentation](https://docs.mageme.com)** · **[Base module](https://github.com/mageme/module-eu-withdrawal)** · **[Hyva theme companion](https://github.com/mageme/module-eu-withdrawal-hyva)**
+**[Documentation](https://eu-withdrawal.docs.mageme.com/get-started/installation#packages-for-hyva-checkout)** · **[Base module](https://github.com/mageme/module-eu-withdrawal)** · **[Hyva theme companion](https://github.com/mageme/module-eu-withdrawal-hyva)**
 
 ---
 
@@ -53,12 +53,12 @@ Need a feature an extension doesn't cover, or a bespoke Magento build? MageMe ta
 
 ## Support
 
-- Documentation: [docs.mageme.com](https://docs.mageme.com)
+- Documentation: [eu-withdrawal.docs.mageme.com](https://eu-withdrawal.docs.mageme.com/get-started/installation#packages-for-hyva-checkout)
 - Bug reports and feature requests: [GitHub Issues](https://github.com/mageme/module-eu-withdrawal-hyva-checkout/issues)
 
 ## Disclaimer
 
-This is a **technical theme-compatibility shim** — it re-implements the checkout-side integration in Hyva Checkout's runtime and adds or removes no compliance functionality. The merchant is responsible for verifying the pre-contract display and waiver capture work correctly under their Hyva Checkout version and configuration before going to production. See the base module's [full disclaimer](https://docs.mageme.com).
+This is a **technical theme-compatibility shim** — it re-implements the checkout-side integration in Hyva Checkout's runtime and adds or removes no compliance functionality. The merchant is responsible for verifying the pre-contract display and waiver capture work correctly under their Hyva Checkout version and configuration before going to production. See the base module's [full disclaimer](https://eu-withdrawal.docs.mageme.com/get-started/installation#packages-for-hyva-checkout).
 
 ## License
 

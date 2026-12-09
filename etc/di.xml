@@ -6,4 +6,9 @@
                 type="Hyva\MageMeEUWithdrawalCheckout\Plugin\Sales\WriteWaiverConsent"
                 sortOrder="50"/>
     </type>
+    <type name="Hyva\MageMeEUWithdrawalCheckout\Model\Waiver\RevokeOwed">
+        <arguments>
+            <argument name="session" xsi:type="object">Magento\Checkout\Model\Session\Proxy</argument>
+        </arguments>
+    </type>
 </config>

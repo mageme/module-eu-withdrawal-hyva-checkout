@@ -14,8 +14,82 @@
 <script>
     function euWithdrawalWaiverStep() {
         return {
+            consentExpressInvalid: false,
+            lossAckInvalid: false,
+            summaryText: '',
+
             syncContext() {
                 this.$wire.syncContext()
+            },
+
+            showConsentError(event) {
+                const [express, loss] = this.$root.querySelectorAll('input[type=checkbox]')
+                this.consentExpressInvalid = !!express && !express.checked
+                this.lossAckInvalid = !!loss && !loss.checked
+                this.summaryText = ''
+                this.$nextTick(() => {
+                    this.summaryText = event.detail?.message?.text || ''
+                    this.$root.querySelector('input[type=checkbox]:not(:checked)')?.focus()
+                })
+            },
+
+            clearConsentError() {
+                this.consentExpressInvalid = false
+                this.lossAckInvalid = false
+                this.summaryText = ''
+            },
+
+            clearConsentExpressError() {
+                this.consentExpressInvalid = false
+                this.clearSummaryWhenComplete()
+            },
+
+            clearLossAckError() {
+                this.lossAckInvalid = false
+                this.clearSummaryWhenComplete()
+            },
+
+            clearSummaryWhenComplete() {
+                const boxes = [...this.$root.querySelectorAll('input[type=checkbox]')]
+                if (boxes.every(box => box.checked)) {
+                    this.summaryText = ''
+                }
+            },
+
+            consentExpressField() {
+                return this.consentExpressInvalid ? 'field-error' : ''
+            },
+
+            lossAckField() {
+                return this.lossAckInvalid ? 'field-error' : ''
+            },
+
+            consentExpressDescribedBy() {
+                return this.consentExpressInvalid
+                    ? 'eu-withdrawal-waiver-consent-error eu-withdrawal-waiver-required'
+                    : 'eu-withdrawal-waiver-required'
+            },
+
+            lossAckDescribedBy() {
+                return this.lossAckInvalid
+                    ? 'eu-withdrawal-waiver-loss-error eu-withdrawal-waiver-required'
+                    : 'eu-withdrawal-waiver-required'
+            },
+
+            consentExpressBox() {
+                return this.consentExpressInvalid ? 'border-red-500' : ''
+            },
+
+            lossAckBox() {
+                return this.lossAckInvalid ? 'border-red-500' : ''
+            },
+
+            consentExpressAriaInvalid() {
+                return this.consentExpressInvalid ? 'true' : 'false'
+            },
+
+            lossAckAriaInvalid() {
+                return this.lossAckInvalid ? 'true' : 'false'
             }
         }
     }
